@@ -1,0 +1,129 @@
+# PumpMaster development infrastructure (Docker Compose).
+#
+# Services:
+#   db      - PostgreSQL (persistent volume)
+#   redis   - Redis (Celery broker / result backend)
+#   backend - Django + DRF API (port 8000)
+#   frontend- Vite dev server (port 5173)
+#   worker  - Celery worker (shares backend image)
+#
+# Usage:
+#   cp .env.example .env   # adjust if needed
+#   docker compose up --build
+#
+# Profiles (future production):
+#   docker compose --profile production up -d
+#
+# Limitation: Docker Desktop is not detected in this environment, so
+# docker compose could not be validated here. Run `docker compose config`
+# on a machine with Docker to verify.
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: pumpmaster_db
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-pumpmaster}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    volumes:
+      - pumpmaster_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-pumpmaster}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+    # Avoid exposing the PostgreSQL port on the host; backend reaches it via
+    # the internal Docker network. Uncomment only if you need direct host access.
+    ports:
+    - "5432:5432"
+
+  redis:
+    image: redis:7-alpine
+    container_name: pumpmaster_redis
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - pumpmaster_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+    # ports:
+    #   - "6379:6379"
+
+  backend:
+    build:
+      context: ..
+      dockerfile: infrastructure/docker/backend/Dockerfile
+    container_name: pumpmaster_backend
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DJANGO_SETTINGS_MODULE: config.settings.development
+      POSTGRES_DB: ${POSTGRES_DB:-pumpmaster}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_HOST: db
+      POSTGRES_PORT: 5432
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/0
+      CELERY_TASK_ALWAYS_EAGER: "False"
+      DEBUG: "True"
+    volumes:
+      - ./backend:/app/backend:ro
+      - ./celery.py:/app/celery.py
+      - ./manage.py:/app/manage.py
+    ports:
+      - "8000:8000"
+    restart: unless-stopped
+    command: python manage.py runserver 0.0.0.0:8000
+
+  frontend:
+    build:
+      context: ..
+      dockerfile: infrastructure/docker/frontend/Dockerfile
+    container_name: pumpmaster_frontend
+    depends_on:
+      backend:
+        condition: service_started
+    environment:
+      VITE_API_BASE_URL: http://localhost:8000
+    ports:
+      - "5173:80"
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: ..
+      dockerfile: infrastructure/docker/backend/Dockerfile
+    container_name: pumpmaster_worker
+    depends_on:
+      redis:
+        condition: service_healthy
+    environment:
+      DJANGO_SETTINGS_MODULE: config.settings.development
+      POSTGRES_DB: ${POSTGRES_DB:-pumpmaster}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_HOST: db
+      POSTGRES_PORT: 5432
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/0
+      CELERY_TASK_ALWAYS_EAGER: "False"
+      DEBUG: "True"
+    volumes:
+      - ./backend:/app/backend:ro
+      - ./celery.py:/app/celery.py
+      - ./manage.py:/app/manage.py
+    command: celery -A pumpmaster worker -l info
+    restart: unless-stopped
+
+volumes:
+  pumpmaster_postgres_data:
+  pumpmaster_redis_data:

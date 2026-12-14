@@ -1,0 +1,23 @@
+[project]
+name = "pumpmaster"
+version = "1.0.0"
+description = "PumpMaster engineering web application foundation"
+requires-python = ">=3.12"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["backend"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "C4"]
+ignore = ["E501", "B008"]
+fixable = ["I"]
+
+[tool.ruff.format]
+preview = true
+
+[tool.pytest.ini_options]
+DJANGO_SETTINGS_MODULE = "config.settings.development"
+python_files = ["test_*.py"]
+testpaths = ["backend/tests"]
